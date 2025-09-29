@@ -2476,6 +2476,10 @@ class FloatingAccessibilityTools {
           this.container = null;
           this.websiteContent = null;
           this.isContentExtracted = false;
+          // Audio mode state
+          this.isAudioMode = false;
+          this.recognition = null;
+          this.isRecognizing = false;
         }
 
         async fetchWithRetry(url, options = {}, maxRetries = 5) {
@@ -2506,12 +2510,12 @@ class FloatingAccessibilityTools {
           return `
             <div class="tool-content" style="height: 100%; display: flex; flex-direction: column; margin-bottom: 0px; padding-bottom: 0px;">
                 <!-- Chat Messages -->
-                <div id="search-chat-messages" style="flex: 1; overflow-y: auto; padding: 15px; min-height: 0; max-height: calc(100% - 180px);">
+                <div id="search-chat-messages" style="flex: 1; overflow-y: auto; padding: 15px; min-height: 0; max-height: calc(100% - 220px);">
                 </div>
               
               <!-- Input Area -->
               <div style="border-top: 1px solid #e0e0e0; background: white; padding: 8px 8px; flex-shrink: 0;">
-                <!-- Text Input -->
+                <!-- Text Mode -->
                 <div id="search-text-mode">
                   <div style="display: flex; gap: 8px; margin-bottom: 2px;">
                     <input type="text" id="search-text-input" placeholder="Ask a question about this webpage..." 
@@ -2519,12 +2523,25 @@ class FloatingAccessibilityTools {
                     <button class="button" id="send-search-btn" style="padding: 8px 0px; border-radius: 20px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border: none; color: white; font-size: 16px; cursor: pointer; transition: transform 0.2s; width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; margin: 0px;">↵</button>
                   </div>
                 </div>
+
+                <!-- Audio Mode (styled to match Speech Commands tool) -->
+                <div id="search-audio-mode" style="display: none;">
+                  <div style="display: flex; gap: 8px; margin-bottom: 2px;">
+                    <button class="button" id="search-start-audio-btn" style="flex: 1; padding: 8px 12px; border-radius: 25px; background: linear-gradient(135deg, #667eea 0%, #764ba2 100%); border: none; color: white; font-size: 14px; cursor: pointer; margin-top: 2px; margin-bottom: 0px;">🎤 Start Recording</button>
+                    <button class="button" id="search-stop-audio-btn" style="flex: 1; padding: 8px 12px; border-radius: 25px; background: #dc3545; border: none; color: white; font-size: 14px; cursor: pointer; display: none;">⏹️ Stop Recording</button>
+                  </div>
+                  <div id="search-audio-status" style="text-align:center; font-size:12px; color:#666; min-height:18px;">Speech mode idle</div>
+                </div>
                 
                 <!-- Status -->
                 <div style="text-align: center;">
                   <div id="search-status" style="margin-top: 5px;padding: 6px 14px; border-radius: 20px; background: #f4f6fb; border: 1px solid #ddd; color: #666; font-size: 12px; display: inline-block;">
                     Ready to search this webpage
                   </div>
+                </div>
+                <!-- Mode Toggle (matched styling) -->
+                <div style="text-align: center;">
+                  <button class="button" id="search-toggle-mode-btn" style="padding: 6px 14px; border-radius: 20px; background: #f4f6fb; border: 1px solid #ddd; color: #666; font-size: 12px; cursor: pointer; transition: all 0.2s;">Switch to Audio Mode</button>
                 </div>
               </div>
             </div>
@@ -2539,6 +2556,12 @@ class FloatingAccessibilityTools {
           const sendBtn = container.querySelector('#send-search-btn');
           const chatMessages = container.querySelector('#search-chat-messages');
           const statusDiv = container.querySelector('#search-status');
+          const toggleModeBtn = container.querySelector('#search-toggle-mode-btn');
+          const audioModeDiv = container.querySelector('#search-audio-mode');
+          const textModeDiv = container.querySelector('#search-text-mode');
+          const startAudioBtn = container.querySelector('#search-start-audio-btn');
+          const stopAudioBtn = container.querySelector('#search-stop-audio-btn');
+          const audioStatus = container.querySelector('#search-audio-status');
           
           console.log('Found search elements:', {
             textInput, sendBtn, chatMessages, statusDiv
@@ -2562,6 +2585,25 @@ class FloatingAccessibilityTools {
               }
             }
           });
+
+          if (toggleModeBtn) {
+            toggleModeBtn.addEventListener('click', () => {
+              this.isAudioMode = !this.isAudioMode;
+              if (this.isAudioMode) {
+                textModeDiv.style.display = 'none';
+                audioModeDiv.style.display = 'block';
+                toggleModeBtn.textContent = 'Switch to Text Mode';
+              } else {
+                textModeDiv.style.display = 'block';
+                audioModeDiv.style.display = 'none';
+                toggleModeBtn.textContent = 'Switch to Audio Mode';
+                this.stopDictation(startAudioBtn, stopAudioBtn, audioStatus);
+              }
+            });
+          }
+
+          if (startAudioBtn) startAudioBtn.addEventListener('click', () => this.startDictation(startAudioBtn, stopAudioBtn, audioStatus));
+          if (stopAudioBtn) stopAudioBtn.addEventListener('click', () => this.stopDictation(startAudioBtn, stopAudioBtn, audioStatus));
           
           
           // Initialize SSE connection after a short delay
@@ -2573,6 +2615,56 @@ class FloatingAccessibilityTools {
           setTimeout(() => {
             this.extractWebsiteContent();
           }, 200);
+        }
+
+        /* ===================== SPEECH RECOGNITION ===================== */
+        startDictation(startBtn, stopBtn, statusEl) {
+          try {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) {
+              if (statusEl) statusEl.textContent = 'Speech recognition not supported';
+              return;
+            }
+            if (!this.recognition) {
+              this.recognition = new SpeechRecognition();
+              this.recognition.lang = 'en-US';
+              this.recognition.continuous = true;
+              this.recognition.interimResults = true;
+              this.recognition.onresult = (event) => {
+                let finalTranscript = '';
+                for (let i = event.resultIndex; i < event.results.length; i++) {
+                  const res = event.results[i];
+                  if (res.isFinal) finalTranscript += res[0].transcript;
+                }
+                if (finalTranscript.trim()) {
+                  this.sendSearchQuery(finalTranscript.trim());
+                }
+              };
+              this.recognition.onerror = (e) => { if (statusEl) statusEl.textContent = `Error: ${e.error || 'unknown'}`; };
+              this.recognition.onend = () => {
+                this.isRecognizing = false;
+                if (startBtn) startBtn.style.display = 'inline-block';
+                if (stopBtn) stopBtn.style.display = 'none';
+                if (statusEl) statusEl.textContent = 'Speech mode idle';
+              };
+            }
+            if (this.isRecognizing) return;
+            this.isRecognizing = true;
+            this.recognition.start();
+            if (startBtn) startBtn.style.display = 'none';
+            if (stopBtn) stopBtn.style.display = 'inline-block';
+            if (statusEl) statusEl.textContent = 'Listening...';
+          } catch (err) {
+            if (statusEl) statusEl.textContent = `Error: ${err.message}`;
+          }
+        }
+
+        stopDictation(startBtn, stopBtn, statusEl) {
+            try { if (this.recognition && this.isRecognizing) this.recognition.stop(); } catch(_) {}
+            if (startBtn) startBtn.style.display = 'inline-block';
+            if (stopBtn) stopBtn.style.display = 'none';
+            if (statusEl) statusEl.textContent = 'Speech mode idle';
+            this.isRecognizing = false;
         }
         
         connectSSE() {
