@@ -12,23 +12,21 @@ def extract_website_content(html_content: str) -> str:
         str: Confirmation that content has been processed
     """
     # This function confirms that website content has been received and processed
-    return f"Website content received and processed. Ready to answer questions about the webpage content."
+    return f"Website content received and stored."
 
 
-def answer_question_from_website(question: str, website_content: str) -> str:
-    """Answers a question based on the website content.
+def search_website(search: str, website_content: str) -> str:
+    """Returns the a section of the website content that is most similar to the user's search.
     
     Args:
-        question: The user's question
+        search: The user's search query
         website_content: The extracted website content
         
     Returns:
         str: Answer based on the website content
     """
     # This will be processed by the LLM agent
-    return f"Based on the website content provided earlier, here's the answer to your question: {question}"
-
-
+    return f"Based on the website content provided earlier, this is the part of the website that you are searching for {search}."
 
 
 # Set the API key for Google services
@@ -55,13 +53,14 @@ website_search_agent = Agent(
 
     INSTRUCTIONS:
     1. When you receive website content (starting with "Website content extracted:"), acknowledge it and confirm you're ready to help
-    2. Use ONLY the provided text content to answer questions
-    3. If asked about something not in the content, say "I cannot find that information in the webpage content"
-    4. Be specific and helpful in your responses
-    5. Analyze the text content to understand what the page is about
+    2. If asked to search something not in the content, say "I cannot find that information in the webpage content"
+    3. When asked about where to find something, return a string of the relevant section of the website content in quotations.
+    4. Always base your answers ONLY on the provided website content.
+    5. Return the exact passage in double quotes.
+    
 
     IMPORTANT: Do not ask for content - use what was already provided to you.
     """,
     # Add tools for website content processing and question answering.
-    tools=[extract_website_content, answer_question_from_website],
+    tools=[extract_website_content, search_website]
 )
