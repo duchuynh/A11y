@@ -25,7 +25,8 @@ class FloatingAccessibilityTools {
       { id: 'ai_alt_text', name: 'AI Alt Text', icon: '🖼️', description: 'Generate image descriptions' },
       { id: 'adaptive_css', name: 'Dyslexia Font', icon: '📖', description: 'Apply dyslexia-friendly font for easier reading' },
       { id: 'semantic_search', name: 'Search', icon: '🔍', description: 'Find content semantically' },
-      { id: 'text_simplification', name: 'Simplify Text', icon: '📝', description: 'Make text easier to read' }
+      { id: 'text_simplification', name: 'Simplify Text', icon: '📝', description: 'Make text easier to read' },
+      { id: 'agent_conversation', name: 'Agent Conversation', icon: '🤖', description: 'Engage in a conversation with the AI agent' }
     ];
     
     this.init();
@@ -368,7 +369,7 @@ class FloatingAccessibilityTools {
     
     this.tools.forEach(tool => {
       const toolItem = document.createElement('button');
-      toolItem.className = 'tool-item';
+          toolItem.className = 'tool-item' + (tool.id === 'agent_conversation' ? ' agent_conversation' : '');
       if (tool.span) {
         toolItem.style.gridColumn = `span ${tool.span}`;
       }
@@ -2010,6 +2011,265 @@ class FloatingAccessibilityTools {
               retryDelay = Math.min(retryDelay * 2, 30000); // Cap at 30 seconds
             }
           }
+        }
+      },
+      // ========================================================================
+      // AGENT CONVERSATION TOOL
+      // ========================================================================
+      'agent_conversation': class AgentConversationTool {
+        constructor() {
+          this.toolId = 'agent_conversation';
+          this.name = 'Agent Conversation';
+          this.icon = '🤖';
+          this.sessionId = Math.random().toString().substring(10);
+          this.eventSource = null;
+          this.currentMessageId = null;
+          this.messageBuffer = '';
+          this.container = null;
+          // Audio toggle state (speech input)
+          this.isAudioMode = false;
+          this.recognition = null;
+          this.isRecognizing = false;
+          this.statusEl = null;
+          this.retryCount = 0;
+          this.retryDelay = 1000; // 1s initial backoff
+          this.isContentSent = false;
+        }
+
+        getContent() {
+          return `
+            <div class="tool-content" style="height:100%; display:flex; flex-direction:column;">
+              <div id="conv-messages" style="flex:1; overflow-y:auto; padding:15px; min-height:0; max-height:calc(100% - 180px);">
+                <div class="chat-message agent" style="margin-bottom:15px;">
+                  <div style="display:flex;">
+                    <div style="background:white; padding:8px 12px; border-radius:20px; box-shadow:0 1px 3px rgba(0,0,0,0.1); max-width:80%;">
+                      <div style="color:#333; font-size:14px; line-height:1.4;">Hi! You can have a general conversation here. Ask me anything.</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div style="border-top:1px solid #e0e0e0; background:white; padding:8px 8px; flex-shrink:0;">
+                <div id="conv-text-mode">
+                  <div style="display:flex; gap:8px; margin-bottom:2px;">
+                    <input type="text" id="conv-text-input" placeholder="Type your message..." style="flex:1; padding:8px 12px; border:1px solid #ddd; border-radius:20px; font-size:14px; height:40px; outline:none; transition:border-color 0.2s;" />
+                    <button class="button" id="conv-send-btn" style="padding:8px 0; border-radius:20px; background:linear-gradient(135deg,#667eea 0%,#764ba2 100%); border:none; color:#fff; font-size:16px; cursor:pointer; width:40px; height:40px; display:flex; align-items:center; justify-content:center;">↵</button>
+                  </div>
+                </div>
+                <div id="conv-audio-mode" style="display:none;">
+                  <div style="display:flex; gap:8px; margin-bottom:2px;">
+                    <button class="button" id="conv-start-audio-btn" style="flex:1; padding:8px 12px; border-radius:25px; background:linear-gradient(135deg,#667eea 0%, #764ba2 100%); border:none; color:#fff; font-size:14px; cursor:pointer; margin-top:2px;">🎤 Start Recording</button>
+                    <button class="button" id="conv-stop-audio-btn" style="flex:1; padding:8px 12px; border-radius:25px; background:#dc3545; border:none; color:#fff; font-size:14px; cursor:pointer; display:none;">⏹️ Stop Recording</button>
+                  </div>
+                  <div id="conv-audio-status" style="text-align:center; font-size:12px; color:#666; min-height:18px;">Speech mode idle</div>
+                </div>
+                <div style="text-align:center;">
+                  <button class="button" id="conv-toggle-mode-btn" style="padding:6px 14px; border-radius:20px; background:#f4f6fb; border:1px solid #ddd; color:#666; font-size:12px; cursor:pointer;">Switch to Audio Mode</button>
+                </div>
+              </div>
+            </div>`;
+        }
+
+        setupEventListeners(container) {
+          this.container = container;
+          const input = container.querySelector('#conv-text-input');
+          const sendBtn = container.querySelector('#conv-send-btn');
+          const messages = container.querySelector('#conv-messages');
+          const toggleBtn = container.querySelector('#conv-toggle-mode-btn');
+          const textMode = container.querySelector('#conv-text-mode');
+          const audioMode = container.querySelector('#conv-audio-mode');
+          const startBtn = container.querySelector('#conv-start-audio-btn');
+          const stopBtn = container.querySelector('#conv-stop-audio-btn');
+          const audioStatus = container.querySelector('#conv-audio-status');
+
+          // Start SSE connection shortly after mounting
+          setTimeout(()=> this.connectSSE(), 50);
+
+          sendBtn.addEventListener('click', () => {
+            const val = input.value.trim();
+            if (!val) return;
+            this.addChatMessage(val, 'user');
+            input.value='';
+            this.sendToBackend(val);
+          });
+          input.addEventListener('keypress', e => {
+            if (e.key === 'Enter') {
+              const val = input.value.trim();
+              if (!val) return;
+              this.addChatMessage(val, 'user');
+              input.value='';
+              this.sendToBackend(val);
+            }
+          });
+          toggleBtn.addEventListener('click', () => {
+            this.isAudioMode = !this.isAudioMode;
+            if (this.isAudioMode) {
+              textMode.style.display='none';
+              audioMode.style.display='block';
+              toggleBtn.textContent='Switch to Text Mode';
+            } else {
+              textMode.style.display='block';
+              audioMode.style.display='none';
+              toggleBtn.textContent='Switch to Audio Mode';
+              this.stopDictation(startBtn, stopBtn, audioStatus);
+            }
+          });
+          startBtn.addEventListener('click', () => this.startDictation(startBtn, stopBtn, audioStatus));
+          stopBtn.addEventListener('click', () => this.stopDictation(startBtn, stopBtn, audioStatus));
+        }
+
+        addChatMessage(text, sender='agent') {
+          if (!this.container) return;
+          const messages = this.container.querySelector('#conv-messages');
+          const wrapper = document.createElement('div');
+          wrapper.className = `chat-message ${sender}`;
+          wrapper.style.marginBottom = '15px';
+          if (sender === 'user') {
+            wrapper.innerHTML = `<div style="display:flex; justify-content:flex-end;"><div style="background:linear-gradient(135deg,#667eea 0%,#764ba2 100%); color:#fff; padding:8px 12px; border-radius:20px; box-shadow:0 1px 3px rgba(0,0,0,0.1); max-width:80%;"><div style="font-size:14px; line-height:1.4;">${text}</div></div></div>`;
+          } else {
+            wrapper.innerHTML = `<div style="display:flex;"><div style="background:#fff; padding:8px 12px; border-radius:20px; box-shadow:0 1px 3px rgba(0,0,0,0.1); max-width:80%;"><div style="color:#333; font-size:14px; line-height:1.4;">${text}</div></div></div>`;
+          }
+          messages.appendChild(wrapper);
+          messages.scrollTop = messages.scrollHeight;
+        }
+        updateStatus(msg, type='info') {
+          // (Optional future status element)
+          console.log(`[Conversation][${type}] ${msg}`);
+        }
+
+        connectSSE() {
+          const url = `http://localhost:8000/conversation/events/${this.sessionId}`;
+            if (this.eventSource) {
+              this.eventSource.close();
+            }
+            try {
+              this.eventSource = new EventSource(url);
+              this.eventSource.onopen = () => {
+                this.updateStatus('Connected');
+                this.retryCount = 0;
+                this.retryDelay = 1000;
+                // Send page content once per session for context
+                if (!this.isContentSent) {
+                  setTimeout(()=> this.extractWebsiteContent(), 50);
+                }
+              };
+              this.eventSource.onmessage = (evt) => {
+                if (!evt.data) return;
+                try {
+                  const payload = JSON.parse(evt.data);
+                  if (payload.error) {
+                    this.addChatMessage(payload.data || payload.message || 'Error from server', 'agent');
+                    return;
+                  }
+                  if (payload.mime_type === 'text/plain') {
+                    this.addChatMessage(payload.data, 'agent');
+                  }
+                } catch (e) {
+                  console.warn('Conversation SSE parse error', e);
+                }
+              };
+              this.eventSource.onerror = (e) => {
+                this.updateStatus('Connection lost - retrying', 'warn');
+                if (this.eventSource) this.eventSource.close();
+                if (this.retryCount < 5) {
+                  setTimeout(()=>{ this.retryCount++; this.retryDelay = Math.min(this.retryDelay*2, 15000); this.connectSSE(); }, this.retryDelay);
+                } else {
+                  this.updateStatus('Failed to reconnect', 'error');
+                }
+              };
+            } catch (err) {
+              console.error('Conversation SSE error', err);
+            }
+        }
+
+        async sendToBackend(text) {
+          try {
+            await fetch(`http://localhost:8000/conversation/send/${this.sessionId}` , {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mime_type: 'text/plain', data: text })
+            });
+          } catch (e) {
+            this.addChatMessage('Failed to send message to backend.', 'agent');
+          }
+        }
+
+        extractWebsiteContent() {
+          try {
+            if (this.isContentSent) return;
+            const title = document.title || '';
+            const url = window.location.href;
+            // Basic visible text extraction (lightweight compared to search tool)
+            const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+              acceptNode: (node) => {
+                const text = node.textContent.trim();
+                if (!text) return NodeFilter.FILTER_REJECT;
+                if (!node.parentElement) return NodeFilter.FILTER_REJECT;
+                const tag = node.parentElement.tagName;
+                if (['SCRIPT','STYLE','NOSCRIPT'].includes(tag)) return NodeFilter.FILTER_REJECT;
+                return NodeFilter.FILTER_ACCEPT;
+              }
+            });
+            const parts = [];
+            let count = 0; const limit = 800; // limit number of text nodes to avoid huge prompt
+            while (walker.nextNode() && count < limit) {
+              const t = walker.currentNode.textContent.trim();
+              if (t.length >= 20 && /[a-zA-Z]/.test(t)) { parts.push(t); count++; }
+            }
+            const content = parts.join('\n');
+            const payload = `Website content extracted:\nTITLE: ${title}\nURL: ${url}\nTEXT:\n${content}`;
+            this.sendToBackend(payload);
+            this.isContentSent = true;
+          } catch (e) {
+            console.warn('Conversation content extraction failed', e);
+          }
+        }
+
+        startDictation(startBtn, stopBtn, statusEl) {
+          try {
+            const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if (!SpeechRecognition) { if (statusEl) statusEl.textContent='Speech recognition not supported'; return; }
+            if (!this.recognition) {
+              this.recognition = new SpeechRecognition();
+              this.recognition.lang='en-US';
+              this.recognition.continuous=true;
+              this.recognition.interimResults=true;
+              this.recognition.onresult = (evt) => {
+                let final='';
+                for (let i=evt.resultIndex;i<evt.results.length;i++) {
+                  const r=evt.results[i];
+                  if (r.isFinal) final += r[0].transcript;
+                }
+                if (final.trim()) {
+                  const finalText = final.trim();
+                  this.addChatMessage(finalText, 'user');
+                  this.sendToBackend(finalText);
+                }
+              };
+              this.recognition.onerror = e => { if (statusEl) statusEl.textContent = 'Error: '+ (e.error||'unknown'); };
+              this.recognition.onend = () => {
+                this.isRecognizing=false;
+                if (startBtn) startBtn.style.display='inline-block';
+                if (stopBtn) stopBtn.style.display='none';
+                if (statusEl) statusEl.textContent='Speech mode idle';
+              };
+            }
+            if (this.isRecognizing) return;
+            this.isRecognizing=true;
+            this.recognition.start();
+            if (startBtn) startBtn.style.display='none';
+            if (stopBtn) stopBtn.style.display='inline-block';
+            if (statusEl) statusEl.textContent='Listening...';
+          } catch (err) {
+            if (statusEl) statusEl.textContent='Error: '+err.message;
+          }
+        }
+
+        stopDictation(startBtn, stopBtn, statusEl) {
+          try { if (this.recognition && this.isRecognizing) this.recognition.stop(); } catch(_) {}
+          if (startBtn) startBtn.style.display='inline-block';
+          if (stopBtn) stopBtn.style.display='none';
+          if (statusEl) statusEl.textContent='Speech mode idle';
+          this.isRecognizing=false;
         }
       },
       // ========================================================================

@@ -30,6 +30,7 @@ from tools.text_simplification import TextSimplificationTool, TextSimplification
 # Import agents
 from agents.speech_commands_agent import speech_commands_agent, form_interpreter_agent
 from agents.website_search_agent import website_search_agent
+from agents.conversation_agent import conversation_agent
 
 app = FastAPI(title="Accessibility Tools API", version="1.0.0")
 
@@ -142,6 +143,33 @@ async def start_search_agent_session(user_id):
     live_request_queue = LiveRequestQueue()
 
     # Start agent session
+    live_events = runner.run_live(
+        session=session,
+        live_request_queue=live_request_queue,
+        run_config=run_config,
+    )
+    return live_events, live_request_queue
+
+async def start_conversation_agent_session(user_id: str):
+    """Starts a general conversation agent session"""
+    runner = InMemoryRunner(
+        app_name="Conversation Tool",
+        agent=conversation_agent,
+    )
+
+    session = await runner.session_service.create_session(
+        app_name="Conversation Tool",
+        user_id=user_id,
+    )
+
+    run_config = RunConfig(
+        response_modalities=[types.Modality.TEXT],
+        session_resumption=types.SessionResumptionConfig(),
+        input_audio_transcription=types.AudioTranscriptionConfig(),
+        output_audio_transcription=types.AudioTranscriptionConfig(),
+    )
+
+    live_request_queue = LiveRequestQueue()
     live_events = runner.run_live(
         session=session,
         live_request_queue=live_request_queue,
@@ -347,6 +375,86 @@ async def search_send_message_endpoint(user_id: str, request: Request):
         content = Content(role="user", parts=[Part.from_text(text=data)])
         live_request_queue.send_content(content=content)
         print(f"[SEARCH CLIENT TO AGENT]: {data}")
+    else:
+        return {"error": f"Mime type not supported: {mime_type}"}
+
+    return {"status": "sent"}
+
+# =============================================================================
+# SSE ENDPOINTS FOR GENERAL CONVERSATION
+# =============================================================================
+
+@app.get("/conversation/events/{user_id}")
+async def conversation_sse_endpoint(user_id: str):
+    """SSE endpoint for general conversation agent"""
+    user_id_str = str(user_id)
+    live_events, live_request_queue = await start_conversation_agent_session(user_id_str)
+    active_sessions[f"conversation_{user_id_str}"] = live_request_queue
+    print(f"Conversation client #{user_id} connected via SSE")
+
+    def cleanup():
+        live_request_queue.close()
+        if f"conversation_{user_id_str}" in active_sessions:
+            del active_sessions[f"conversation_{user_id_str}"]
+        print(f"Conversation client #{user_id} disconnected from SSE")
+
+    async def event_generator():
+        try:
+            async for data in agent_to_client_sse(live_events):
+                yield data
+        except Exception as e:
+            error_msg = str(e)
+            print(f"Error in conversation SSE stream: {e}")
+            if "quota" in error_msg.lower() or "exceeded" in error_msg.lower():
+                quota_error = {
+                    "error": "quota_exceeded",
+                    "message": "Google API quota exceeded. Please check your API key limits or try again later.",
+                    "mime_type": "text/plain",
+                    "data": "Sorry, I've reached my API quota limit. Please check your Google API key settings or try again later."
+                }
+                yield f"data: {json.dumps(quota_error)}\n\n"
+            else:
+                error_response = {
+                    "error": "connection_error",
+                    "message": error_msg,
+                    "mime_type": "text/plain",
+                    "data": "An error occurred while processing your request. Please try again."
+                }
+                yield f"data: {json.dumps(error_response)}\n\n"
+        finally:
+            cleanup()
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "Access-Control-Allow-Origin": "*",
+            "Access-Control-Allow-Headers": "Cache-Control"
+        }
+    )
+
+@app.post("/conversation/send/{user_id}")
+async def conversation_send_message_endpoint(user_id: str, request: Request):
+    """HTTP endpoint for client to conversation agent communication"""
+    user_id_str = str(user_id)
+    live_request_queue = active_sessions.get(f"conversation_{user_id_str}")
+    if not live_request_queue:
+        return {"error": "Conversation session not found"}
+
+    message = await request.json()
+    mime_type = message["mime_type"]
+    data = message["data"]
+
+    if mime_type == "text/plain":
+        content = Content(role="user", parts=[Part.from_text(text=data)])
+        live_request_queue.send_content(content=content)
+        print(f"[CONVERSATION CLIENT TO AGENT]: {data}")
+    elif mime_type == "audio/pcm":
+        decoded_data = base64.b64decode(data)
+        live_request_queue.send_realtime(Blob(data=decoded_data, mime_type=mime_type))
+        print(f"[CONVERSATION CLIENT TO AGENT]: audio/pcm: {len(decoded_data)} bytes")
     else:
         return {"error": f"Mime type not supported: {mime_type}"}
 
