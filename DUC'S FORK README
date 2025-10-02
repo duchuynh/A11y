@@ -1,0 +1,8 @@
+A11y Tools is a Chrome Browser Extension bridges the pain points of people who have cognitive or physical impairments. This extension helps users perceive and comprehend web pages better.
+
+Because Search and Agent Conversation did not have a specific audience that the features served such as those with disabilities the Search and Agent Conversation features did not align with the mission of the extension, and were left out of the final product for judging. 
+
+I forked the repo to add the Search and Agent Conversation features after the hackathon to showcase my work. Search calls the Gemini API using the Google Agent Development Kit to scan a web page and returns the concept that the user is looking for in the webpage in the form of a string. Agent Conversation is a regular chatbot that allows users to ask it anything, but is set to have a preference of answering questions about the current web page.
+
+Please take a look at the demo I created.
+https://youtu.be/BjyHyaL3zxA
